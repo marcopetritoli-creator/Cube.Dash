@@ -1,0 +1,751 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <title>Cube Dash</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #1a1a1a;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            overflow: hidden;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            color: white;
+            user-select: none;
+        }
+        canvas {
+            box-shadow: 0 0 20px rgba(0,0,0,0.5);
+            background: linear-gradient(to bottom, #2c3e50, #000000);
+            border: 5px solid #00ffcc;
+        }
+        #ui-layer {
+            position: absolute;
+            top: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            text-align: center;
+            pointer-events: none;
+            width: 800px;
+        }
+        h1 { margin: 0; font-size: 40px; text-transform: uppercase; letter-spacing: 5px; text-shadow: 2px 2px 0 #000; }
+        #percent { font-size: 40px; font-weight: bold; text-shadow: 2px 2px 0 #000; }
+        #debug { font-size: 16px; color: #aaa; margin-top: 5px; }
+        .menu-text {
+            font-size: 24px;
+            color: #00ffcc;
+            text-shadow: 1px 1px 0 #000;
+            margin-top: 50px;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="ui-layer">
+        <h1 id="game-title">CUBE DASH</h1>
+        <div id="percent">0%</div>
+        <div id="debug"></div>
+    </div>
+    <canvas id="gameCanvas"></canvas>
+
+<script>
+/**
+ * CUBE DASH - Versione Corretta
+ * - Gestione stati: MENU, CUSTOMIZATION, RUNNING, DEAD
+ * - Corretta la gestione dei click sui selettori di colore/design.
+ */
+
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const debugElement = document.getElementById('debug');
+const percentElement = document.getElementById('percent');
+const titleElement = document.getElementById('game-title');
+
+// --- CONFIGURAZIONE ---
+const GAME_WIDTH = 800;
+const GAME_HEIGHT = 450;
+const TILE_SIZE = 50; 
+
+canvas.width = GAME_WIDTH;
+canvas.height = GAME_HEIGHT;
+
+// Costanti Fisiche
+const GRAVITY_DEFAULT = 0.6;
+const JUMP_FORCE = -11;
+const SPEED_BASE = 6.5;
+
+// Stati del Gioco
+const STATES = {
+    MENU: 'menu',
+    RUNNING: 'running',
+    DEAD: 'dead',
+    CUSTOMIZATION: 'customization' 
+};
+const MODES = {
+    CUBE: 'cube', SHIP: 'ship', BALL: 'ball', UFO: 'ufo', WAVE: 'wave', ROBOT: 'robot', SPIDER: 'spider'
+};
+
+// --- VARIABILI GLOBALI CUSTOMIZZAZIONE ---
+const COLORS = ['#00FF00', '#FF5733', '#C70039', '#FFC300', '#00FFFF', '#DAF7A6', '#7F00FF'];
+const EYE_COLORS = ['#000000', '#FFFFFF', '#FF0000', '#0000FF'];
+let playerSkinColor = COLORS[0];
+let playerEyeColor = EYE_COLORS[0];
+let colorIndex = 0;
+let eyeIndex = 0;
+let designIndex = 0; 
+
+// --- DEFINIZIONE DELLE SKIN (CUBE DESIGN) ---
+
+function drawCubeStandard(ctx, w, h, eyeColor) {
+    ctx.fillRect(-w/2, -h/2, w, h); 
+    ctx.fillStyle = eyeColor; 
+    ctx.fillRect(0, -7.5, 15, 15); 
+    ctx.lineWidth = 2; 
+    ctx.strokeStyle = 'black'; 
+    ctx.strokeRect(-w/2, -h/2, w, h);
+}
+
+function drawCubeStriped(ctx, w, h, eyeColor) {
+    ctx.fillRect(-w/2, -h/2, w, h); 
+    ctx.fillStyle = eyeColor; 
+    const stripeW = 5;
+    const padding = 5;
+    ctx.fillRect(-stripeW/2, -h/2 + padding, stripeW, h - 2*padding); 
+    ctx.fillRect(-w/4 - stripeW/2, -h/2 + padding, stripeW, h - 2*padding); 
+    ctx.fillRect(w/4 - stripeW/2, -h/2 + padding, stripeW, h - 2*padding); 
+    ctx.lineWidth = 2; 
+    ctx.strokeStyle = 'black'; 
+    ctx.strokeRect(-w/2, -h/2, w, h);
+}
+
+function drawCubeCross(ctx, w, h, eyeColor) {
+    ctx.fillRect(-w/2, -h/2, w, h); 
+    
+    ctx.fillStyle = eyeColor; 
+    const crossThickness = 10;
+    ctx.fillRect(-crossThickness/2, -h/2, crossThickness, h); 
+    ctx.fillRect(-w/2, -crossThickness/2, w, crossThickness); 
+    
+    ctx.lineWidth = 2; 
+    ctx.strokeStyle = 'black'; 
+    ctx.strokeRect(-w/2, -h/2, w, h);
+}
+
+const CUBE_SKINS = [
+    { name: "STANDARD", draw: drawCubeStandard },
+    { name: "STRIPED", draw: drawCubeStriped },
+    { name: "CROSS", draw: drawCubeCross }
+];
+
+
+let gameState = STATES.MENU; 
+let frame = 0;
+let percentage = 0;
+let cameraX = 0;
+let cameraShake = 0;
+let particles = [];
+let currentLevelIndex = 0; 
+let selectedLevelIndex = 0; 
+
+// Definizione dei Livelli (SOLO LIVELLO 1)
+const LEVELS = [
+    { name: "Livello 1: Parkour Challenge", fn: createLevel1 }, 
+];
+
+// Input
+const input = {
+    held: false,
+    pressed: false,
+    released: false,
+    mouseClick: { x: 0, y: 0, clicked: false } 
+};
+
+let levelData = []; 
+let levelLength = 0;
+
+// --- CLASSE GIOCATORE ---
+class Player {
+    constructor() { this.reset(); }
+    reset() {
+        this.w = TILE_SIZE; this.h = TILE_SIZE; 
+        this.x = 100; this.y = GAME_HEIGHT - TILE_SIZE * 2; 
+        this.dy = 0; this.dx = SPEED_BASE;
+        this.mode = MODES.CUBE; this.gravity = GRAVITY_DEFAULT; this.gravityDir = 1; this.angle = 0; 
+        this.onGround = false; this.isDead = false; this.robotJumpTimer = 0; this.spiderHasTeleported = false;
+    }
+    update() {
+        if(this.mode !== MODES.WAVE) { 
+            if (gameState === STATES.RUNNING) { this.dy += this.gravity * this.gravityDir; } 
+            else if (gameState === STATES.MENU || gameState === STATES.CUSTOMIZATION) {
+                 if (this.y + this.h < GAME_HEIGHT - TILE_SIZE) { this.dy += this.gravity * this.gravityDir; } 
+                 else { this.y = GAME_HEIGHT - TILE_SIZE - this.h; this.dy = 0; }
+            }
+            this.y += this.dy; 
+        }
+        if (gameState === STATES.RUNNING) { this.x += this.dx; } 
+        else if (gameState === STATES.MENU || gameState === STATES.CUSTOMIZATION) { this.x = 100; this.dx = 0; this.angle = 0; }
+        if (gameState === STATES.RUNNING) { this.checkCollisions(); } 
+        else { this.onGround = (this.y + this.h >= GAME_HEIGHT - TILE_SIZE && this.gravityDir === 1); }
+        if (gameState === STATES.RUNNING) { 
+            switch (this.mode) {
+                case MODES.CUBE: this.handleInputCube(); break;
+                case MODES.SHIP: this.handleInputShip(); break;
+                case MODES.BALL: this.handleInputBall(); break;
+                case MODES.UFO: this.handleInputUFO(); break;
+                case MODES.WAVE: this.handleInputWave(); break;
+                case MODES.ROBOT: this.handleInputRobot(); break;
+                case MODES.SPIDER: this.handleInputSpider(); break;
+            }
+        }
+        if (this.mode === MODES.CUBE || this.mode === MODES.ROBOT || this.mode === MODES.BALL) {
+            if (!this.onGround) { this.angle += (this.gravityDir * 5); } else { this.angle = Math.round(this.angle / 90) * 90; }
+        } else if (this.mode === MODES.SHIP || this.mode === MODES.WAVE) { this.angle = this.dy * 2; } else { this.angle = 0; }
+    }
+    
+    handleInputCube() { if (input.held && this.onGround) { this.dy = JUMP_FORCE * this.gravityDir; this.onGround = false; } }
+    handleInputShip() { const thrust = 0.5; if (input.held) { this.dy -= thrust * this.gravityDir; } if (this.dy > 8) this.dy = 8; if (this.dy < -8) this.dy = -8; }
+    handleInputBall() { if (input.pressed && this.onGround) { this.gravityDir *= -1; this.onGround = false; } }
+    handleInputUFO() { if (input.pressed) { this.dy = JUMP_FORCE * 0.8 * this.gravityDir; this.onGround = false; } }
+    handleInputWave() {
+        const waveSpeed = 8; let dir = input.held ? -1 : 1; if (this.gravityDir === -1) dir *= -1; this.dy = waveSpeed * dir;
+    }
+    handleInputRobot() {
+        const MAX_HOLD_TIME = 20; 
+        if (input.pressed && this.onGround) { this.dy = JUMP_FORCE * 0.6 * this.gravityDir; this.onGround = false; this.robotJumpTimer = MAX_HOLD_TIME; }
+        if (input.held && this.robotJumpTimer > 0) { this.dy -= 0.6 * this.gravityDir; this.robotJumpTimer--; } else { this.robotJumpTimer = 0; }
+    }
+    handleInputSpider() {
+        if (input.pressed && this.onGround) {
+            this.gravityDir *= -1; let foundGround = false; let tempY = this.y;
+            for(let i=0; i<800; i+=TILE_SIZE/2) {
+                tempY += (TILE_SIZE/2) * this.gravityDir;
+                if (this.checkCollisionAt(this.x, tempY)) {
+                    this.y = tempY - (this.gravityDir > 0 ? this.h : 0);
+                    if(this.gravityDir < 0) this.y += TILE_SIZE; 
+                    this.dy = 0; foundGround = true; break;
+                }
+            }
+            if(!foundGround) { this.y += 200 * this.gravityDir; }
+        }
+    }
+
+    checkCollisions() {
+        this.onGround = false; 
+        let floorY = GAME_HEIGHT - TILE_SIZE;
+        
+        if (this.y + this.h >= floorY && this.gravityDir === 1) { 
+            this.y = floorY - this.h; this.dy = 0; 
+            if(this.mode !== MODES.SHIP && this.mode !== MODES.WAVE) this.onGround = true; 
+            if(this.mode === MODES.CUBE || this.mode === MODES.BALL || this.mode === MODES.ROBOT) this.angle = 0; 
+        }
+        let viewStart = this.x - 100; let viewEnd = this.x + 100;
+        for (let obj of levelData) {
+            if (obj.x < viewStart || obj.x > viewEnd) continue;
+            if (this.x < obj.x + this.w && this.x + this.w > obj.x && this.y < obj.y + obj.h && this.y + this.h > obj.y) { this.handleCollision(obj); }
+        }
+    }
+    handleCollision(obj) {
+        if (obj.isTrigger) {
+            if (obj.type === 'finish') { gameState = STATES.MENU; cameraShake = 10; return; }
+            if (obj.type === 'portal_cube') this.switchMode(MODES.CUBE); if (obj.type === 'portal_ship') this.switchMode(MODES.SHIP); if (obj.type === 'portal_ball') this.switchMode(MODES.BALL); if (obj.type === 'portal_ufo') this.switchMode(MODES.UFO); if (obj.type === 'portal_wave') this.switchMode(MODES.WAVE); if (obj.type === 'portal_robot') this.switchMode(MODES.ROBOT); if (obj.type === 'portal_spider') this.switchMode(MODES.SPIDER);
+            if (obj.type === 'portal_grav_normal') this.gravityDir = 1; if (obj.type === 'portal_grav_reverse') this.gravityDir = -1;
+            if (obj.type === 'speed_slow') this.dx = SPEED_BASE * 0.7; if (obj.type === 'speed_normal') this.dx = SPEED_BASE; if (obj.type === 'speed_fast') this.dx = SPEED_BASE * 1.3; if (obj.type === 'speed_vfast') this.dx = SPEED_BASE * 1.6;
+            return; 
+        }
+        if (obj.type === 'spike') { this.die(); return; }
+        
+        if (obj.type === 'block') {
+            let overlapX = (this.w + obj.w) / 2 - Math.abs((this.x + this.w / 2) - (obj.x + obj.w / 2));
+            let overlapY = (this.h + obj.h) / 2 - Math.abs((this.y + this.h / 2) - (obj.y + obj.h / 2));
+            const isClearlyLandingOnTop = (this.y + this.h < obj.y + obj.h/2) && (this.dy > 0) && (this.gravityDir === 1);
+            if (overlapX < overlapY || isClearlyLandingOnTop) { 
+                if (this.dy * this.gravityDir > 0) { 
+                    if (this.gravityDir === 1) this.y = obj.y - this.h; else this.y = obj.y + obj.h;
+                } else { 
+                    if (this.gravityDir === 1) this.y = obj.y + obj.h; else this.y = obj.y - this.h;
+                }
+                this.dy = 0; 
+                if (this.mode !== MODES.SHIP && this.mode !== MODES.WAVE) this.onGround = true;
+                if(this.mode === MODES.WAVE) this.die(); 
+            } else { 
+                 this.die(); 
+            }
+        }
+    }
+    switchMode(newMode) { 
+        if (this.mode === newMode) return; 
+        this.mode = newMode; 
+        this.angle = 0; 
+        this.dy = 0; 
+        this.onGround = false;
+        this.x += 10; 
+        this.y -= 5 * this.gravityDir; 
+    }
+    die() {
+        if (gameState === STATES.DEAD) return;
+        gameState = STATES.DEAD; cameraShake = 20; 
+        setTimeout(() => { resetGame(selectedLevelIndex); gameState = STATES.MENU; }, 1200);
+    }
+    draw() {
+        if (gameState === STATES.DEAD) return;
+        ctx.save();
+        ctx.translate(this.x + this.w/2, this.y + this.h/2);
+        ctx.rotate(this.angle * Math.PI / 180);
+        
+        let color = playerSkinColor; 
+        let eye = playerEyeColor;
+
+        if (this.mode === MODES.SHIP) color = '#FF5733'; if (this.mode === MODES.BALL) color = '#C70039'; 
+        if (this.mode === MODES.UFO) color = '#900C3F'; if (this.mode === MODES.WAVE) color = '#00FFFF'; 
+        if (this.mode === MODES.ROBOT) color = '#DAF7A6'; if (this.mode === MODES.SPIDER) color = '#FFC300'; 
+        
+        ctx.fillStyle = color;
+        
+        if (this.mode === MODES.BALL) {
+            ctx.beginPath(); ctx.arc(0, 0, this.w/2, 0, Math.PI*2); ctx.fill(); ctx.strokeStyle = 'black'; ctx.lineWidth = 2; ctx.stroke();
+        } else if (this.mode === MODES.WAVE) {
+            ctx.beginPath(); ctx.moveTo(-this.w/2, -this.h/2); ctx.lineTo(this.w/2, 0); ctx.lineTo(-this.w/2, this.h/2); ctx.closePath(); ctx.fill(); ctx.strokeStyle = 'black'; ctx.lineWidth = 2; ctx.stroke();
+        } else {
+            const currentSkin = CUBE_SKINS[designIndex];
+            currentSkin.draw(ctx, this.w, this.h, eye); 
+        }
+        ctx.restore();
+    }
+    checkCollisionAt(x, y) {
+        if (y + this.h >= GAME_HEIGHT - TILE_SIZE) return true;
+        for (let obj of levelData) {
+            if (obj.type !== 'block') continue;
+            if (x < obj.x + obj.w && x + this.w > obj.x && y < obj.y + obj.h && y + this.h > obj.y) { return true; }
+        }
+        return false;
+    }
+}
+// --- FINE CLASSE GIOCATORE ---
+
+// --- GENERATORI DI LIVELLI (Omessi per brevità, sono invariati) ---
+function addBlock(gx, gy) { levelData.push({ type: 'block', x: gx * TILE_SIZE, y: (9 - gy) * TILE_SIZE - TILE_SIZE, w: TILE_SIZE, h: TILE_SIZE }); }
+function addSpike(gx, gy) { levelData.push({ type: 'spike', x: gx * TILE_SIZE, y: (9 - gy) * TILE_SIZE - TILE_SIZE, w: TILE_SIZE, h: TILE_SIZE }); }
+function addPortal(gx, type) { 
+    const portalH = TILE_SIZE * 2.5; const portalY = GAME_HEIGHT - TILE_SIZE - portalH; let color = '#fff';
+    if(type.includes('ship')) color = 'pink'; if(type.includes('cube')) color = 'green'; if(type.includes('ball')) color = 'red'; if(type.includes('ufo')) color = 'orange'; if(type.includes('wave')) color = 'cyan'; if(type.includes('spider')) color = 'purple';
+    levelData.push({ type: type, x: gx * TILE_SIZE, y: portalY, w: TILE_SIZE, h: portalH, isTrigger: true, color: color });
+}
+function addFinishLine(gx) {
+    const portalH = TILE_SIZE * 3; const portalY = GAME_HEIGHT - TILE_SIZE - portalH;
+    levelData.push({ type: 'finish', x: gx * TILE_SIZE, y: portalY, w: TILE_SIZE, h: portalH, isTrigger: true, color: '#7F00FF' });
+}
+
+function createLevel1() {
+    levelData = []; const TILE = TILE_SIZE; let currentX = 15;
+    for(let i=0; i<15; i++) addBlock(i, 0); 
+    currentX += 3; addBlock(currentX, 0); addSpike(currentX + 2, 1); 
+    currentX += 8; addBlock(currentX, 0); addSpike(currentX + 2, 1); addSpike(currentX + 3, 1);
+    currentX += 6; for(let i=0; i<5; i++) addBlock(currentX + i, 0); currentX += 5; 
+    currentX += 4; 
+    for(let i=0; i<3; i++) { addSpike(currentX + (i*5), 1); for(let j=0; j<3; j++) addBlock(currentX + (i*5) + j + 2, 0); }
+    currentX += 17; 
+    currentX += 3; addBlock(currentX, 0); 
+    addBlock(currentX + 2, 1); addBlock(currentX + 4, 2); addBlock(currentX + 6, 1); 
+    addBlock(currentX + 8, 3); addSpike(currentX + 9, 3); addBlock(currentX + 10, 3);
+    currentX += 13; 
+    addBlock(currentX, 0); addBlock(currentX + 1, 0); 
+    for(let i=0; i<4; i++) addBlock(currentX + 5 + i, 4); 
+    currentX += 11; addBlock(currentX, 0); 
+    currentX += 3; 
+    addBlock(currentX + 3, 2); addBlock(currentX + 5, 0); addSpike(currentX + 5, 1); 
+    addBlock(currentX + 8, 3); 
+    addBlock(currentX + 10, 1); addBlock(currentX + 12, 0);
+    currentX += 15; 
+    addFinishLine(currentX + 5); 
+    levelLength = (currentX + 10) * TILE; 
+}
+
+
+// --- GESTIONE INPUT E AVVIO GIOCO ---
+
+function checkColorSelectorClick(mouseX, mouseY) {
+    const btnSize = 30;
+    const pad = 10;
+    const clickAreaW = btnSize;
+    const selectorW = 150;
+    const middleW = selectorW - 2 * btnSize - 2 * pad; // Larghezza spazio centrale
+
+    
+    // 1. DESIGN (SX Superiore)
+    const designX = GAME_WIDTH / 2 - 200;
+    const designY = GAME_HEIGHT / 2 + 50; 
+    const rightBtnXDesign = designX + btnSize + pad + middleW + pad; 
+
+    // Pulsante SX Design
+    if (mouseX >= designX && mouseX <= designX + clickAreaW && mouseY >= designY && mouseY <= designY + btnSize) {
+        designIndex = (designIndex - 1 + CUBE_SKINS.length) % CUBE_SKINS.length; return true;
+    }
+    // Pulsante DX Design
+    if (mouseX >= rightBtnXDesign && mouseX <= rightBtnXDesign + clickAreaW && mouseY >= designY && mouseY <= designY + btnSize) {
+        designIndex = (designIndex + 1) % CUBE_SKINS.length; return true;
+    }
+
+    // 2. Colore Principale (SKIN - SX Inferiore)
+    const skinX = GAME_WIDTH / 2 - 200;
+    const skinY = GAME_HEIGHT / 2 + 90; 
+    const rightBtnXSkin = skinX + btnSize + pad + middleW + pad; 
+
+    // Pulsante SX Skin
+    if (mouseX >= skinX && mouseX <= skinX + clickAreaW && mouseY >= skinY && mouseY <= skinY + btnSize) {
+        colorIndex = (colorIndex - 1 + COLORS.length) % COLORS.length; playerSkinColor = COLORS[colorIndex]; return true;
+    }
+    // Pulsante DX Skin
+    if (mouseX >= rightBtnXSkin && mouseX <= rightBtnXSkin + clickAreaW && mouseY >= skinY && mouseY <= skinY + btnSize) {
+        colorIndex = (colorIndex + 1) % COLORS.length; playerSkinColor = COLORS[colorIndex]; return true;
+    }
+
+    // 3. Colore Occhio (EYE - DX)
+    const eyeX = GAME_WIDTH / 2 + 100;
+    const eyeY = GAME_HEIGHT / 2 + 90; 
+    const rightBtnXEye = eyeX + btnSize + pad + middleW + pad; 
+
+    // Pulsante SX Occhio
+    if (mouseX >= eyeX && mouseX <= eyeX + clickAreaW && mouseY >= eyeY && mouseY <= eyeY + btnSize) {
+        eyeIndex = (eyeIndex - 1 + EYE_COLORS.length) % EYE_COLORS.length; playerEyeColor = EYE_COLORS[eyeIndex]; return true;
+    }
+    // Pulsante DX Occhio
+    if (mouseX >= rightBtnXEye && mouseX <= rightBtnXEye + clickAreaW && mouseY >= eyeY && mouseY <= eyeY + btnSize) {
+        eyeIndex = (eyeIndex + 1) % EYE_COLORS.length; playerEyeColor = EYE_COLORS[eyeIndex]; return true;
+    }
+
+    return false;
+}
+
+
+function startRunning() {
+    gameState = STATES.RUNNING; player.x = 200; player.dx = SPEED_BASE;
+    LEVELS[selectedLevelIndex].fn();
+    titleElement.style.fontSize = '20px'; titleElement.style.letterSpacing = '2px'; percentElement.style.display = 'block';
+}
+
+function handleInputStart(e) {
+    if (gameState === STATES.RUNNING && (e.code === 'Space' || e.type === 'mousedown')) {
+        if (!input.held) { input.pressed = true; } input.held = true;
+    }
+}
+
+function handleInputEnd(e) {
+    if (gameState === STATES.RUNNING && (e.code === 'Space' || e.type === 'mouseup')) {
+        input.held = false; input.released = true;
+    }
+}
+
+function handleMouseClick(e) {
+    if (gameState === STATES.RUNNING) {
+        handleInputStart(e);
+    } else if (gameState === STATES.MENU) {
+        const rect = canvas.getBoundingClientRect();
+        input.mouseClick.x = e.clientX - rect.left;
+        input.mouseClick.y = e.clientY - rect.top;
+        input.mouseClick.clicked = true;
+        
+        if (checkMenuClick(input.mouseClick.x, input.mouseClick.y)) {
+             // Gestito il click sul menu (Avvio o Customization)
+        }
+    } else if (gameState === STATES.CUSTOMIZATION) {
+        const rect = canvas.getBoundingClientRect();
+        input.mouseClick.x = e.clientX - rect.left;
+        input.mouseClick.y = e.clientY - rect.top;
+        input.mouseClick.clicked = true;
+        
+        // 1. Check pulsante BACK
+        const btnW = 100;
+        const btnH = 35;
+        const btnX = 50; 
+        const btnY = 50;
+        if (input.mouseClick.x >= btnX && input.mouseClick.x <= btnX + btnW &&
+            input.mouseClick.y >= btnY - btnH/2 && input.mouseClick.y <= btnY + btnH/2) {
+            gameState = STATES.MENU; // Torna al menu principale
+            return;
+        }
+
+        // 2. Check selettori di colore/design
+        checkColorSelectorClick(input.mouseClick.x, input.mouseClick.y);
+    }
+}
+
+function checkMenuClick(mouseX, mouseY) {
+    const buttonWidth = 250;
+    const buttonHeight = 40;
+    const startY = GAME_HEIGHT / 2 + 50; 
+    
+    // Pulsante CUSTOMIZE
+    const customizeX = GAME_WIDTH / 2 - buttonWidth / 2;
+    const customizeY = startY;
+    if (mouseX >= customizeX && mouseX <= customizeX + buttonWidth &&
+        mouseY >= customizeY && mouseY <= customizeY + buttonHeight) {
+        gameState = STATES.CUSTOMIZATION;
+        return true; 
+    }
+
+    // Selettori Livelli
+    const levelStartY = customizeY + buttonHeight + 20;
+
+    for (let i = 0; i < LEVELS.length; i++) {
+        const x = GAME_WIDTH / 2 - buttonWidth / 2;
+        const y = levelStartY + i * (buttonHeight + 10); 
+        
+        if (mouseX >= x && mouseX <= x + buttonWidth &&
+            mouseY >= y && mouseY <= y + buttonHeight) {
+            
+            selectedLevelIndex = i; 
+            startRunning();
+            return true; 
+        }
+    }
+    return false;
+}
+
+function drawMenu() {
+    ctx.fillStyle = '#00ffcc';
+    ctx.font = 'bold 60px Tahoma';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText("CUBE DASH", GAME_WIDTH / 2, GAME_HEIGHT / 2 - 100);
+
+    // --- ANTEPRIMA CUBO ---
+    ctx.save();
+    ctx.translate(GAME_WIDTH/2, GAME_HEIGHT/2 - 5); 
+    ctx.rotate(45 * Math.PI / 180);
+    ctx.fillStyle = playerSkinColor;
+    const currentSkin = CUBE_SKINS[designIndex];
+    currentSkin.draw(ctx, TILE_SIZE, TILE_SIZE, playerEyeColor); 
+    ctx.restore();
+    
+    // --- PULSANTE CUSTOMIZE ---
+    const buttonWidth = 250;
+    const buttonHeight = 40;
+    const startY = GAME_HEIGHT / 2 + 50;
+    const x = GAME_WIDTH / 2 - buttonWidth / 2;
+    const y = startY;
+
+    ctx.fillStyle = '#C70039';
+    ctx.fillRect(x, y, buttonWidth, buttonHeight);
+    ctx.strokeStyle = 'white';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(x, y, buttonWidth, buttonHeight);
+
+    ctx.fillStyle = 'white';
+    ctx.font = 'bold 20px Arial';
+    ctx.fillText('CUSTOMIZE CUBE', x + buttonWidth / 2, y + buttonHeight / 2 + 3);
+
+    // --- SELETTORE LIVELLI (Sotto) ---
+    const levelStartY = startY + buttonHeight + 20;
+    for (let i = 0; i < LEVELS.length; i++) {
+        const x = GAME_WIDTH / 2 - buttonWidth / 2;
+        const y = levelStartY + i * (buttonHeight + 10);
+
+        ctx.fillStyle = '#2c3e50';
+        ctx.fillRect(x, y, buttonWidth, buttonHeight);
+        ctx.strokeStyle = '#00ffcc';
+        ctx.lineWidth = 3;
+        ctx.strokeRect(x, y, buttonWidth, buttonHeight);
+
+        ctx.fillStyle = 'white';
+        ctx.font = 'bold 18px Arial';
+        ctx.fillText(LEVELS[i].name, x + buttonWidth / 2, y + buttonHeight / 2);
+    }
+
+
+    titleElement.style.fontSize = '0px'; 
+    percentElement.style.opacity = 0; 
+    debugElement.innerHTML = '';
+}
+
+function drawCustomizationScreen() {
+    ctx.fillStyle = '#00ffcc';
+    ctx.font = 'bold 40px Tahoma';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText("CUSTOMIZE CUBE", GAME_WIDTH / 2, 50);
+
+    // --- PULSANTE BACK ---
+    const btnW = 100;
+    const btnH = 35;
+    const btnX = 50; 
+    const btnY = 50;
+    ctx.fillStyle = '#2c3e50';
+    ctx.fillRect(btnX, btnY - btnH/2, btnW, btnH);
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(btnX, btnY - btnH/2, btnW, btnH);
+    ctx.fillStyle = 'white';
+    ctx.font = 'bold 16px Arial';
+    ctx.fillText('<< BACK', btnX + btnW / 2, btnY);
+    
+
+    // --- ANTEPRIMA CUBO GRANDE AL CENTRO ---
+    ctx.save();
+    ctx.translate(GAME_WIDTH/2, GAME_HEIGHT/2 - 100); 
+    ctx.scale(1.5, 1.5); 
+    ctx.rotate(frame * 0.5 * Math.PI / 180); 
+
+    ctx.fillStyle = playerSkinColor;
+    const currentSkin = CUBE_SKINS[designIndex];
+    currentSkin.draw(ctx, TILE_SIZE, TILE_SIZE, playerEyeColor); 
+    
+    ctx.restore();
+
+
+    // --- SELETTORE DESIGN (SX Superiore) ---
+    drawSelector(GAME_WIDTH / 2 - 200, GAME_HEIGHT / 2 + 50, 150, "DESIGN", CUBE_SKINS[designIndex].name, designIndex, CUBE_SKINS.length);
+
+    // --- SELETTORE COLORI SKIN (SX Inferiore) ---
+    drawSelector(GAME_WIDTH / 2 - 200, GAME_HEIGHT / 2 + 90, 150, "SKIN", playerSkinColor, colorIndex, COLORS.length);
+    
+    // --- SELETTORE COLORI EYE (DX) ---
+    drawSelector(GAME_WIDTH / 2 + 100, GAME_HEIGHT / 2 + 90, 150, "EYE", playerEyeColor, eyeIndex, EYE_COLORS.length);
+    
+    debugElement.innerHTML = 'Personalizzazione Attiva';
+}
+
+
+function drawSelector(startX, startY, width, label, displayValue, index, total) {
+    const btnSize = 30;
+    const pad = 10;
+    
+    ctx.fillStyle = '#AAAAAA';
+    ctx.font = 'bold 14px Arial';
+    ctx.textAlign = 'center';
+    ctx.fillText(label, startX + width/2, startY - 10);
+
+    // Freccia SX
+    ctx.fillStyle = '#2c3e50';
+    ctx.fillRect(startX, startY, btnSize, btnSize);
+    ctx.strokeStyle = '#00ffcc'; ctx.strokeRect(startX, startY, btnSize, btnSize);
+    ctx.fillStyle = 'white'; ctx.font = 'bold 20px Arial'; ctx.fillText('<', startX + btnSize/2, startY + btnSize/2 + 3);
+
+    // Contenitore Valore
+    const colorX = startX + btnSize + pad;
+    const colorW = width - 2*btnSize - 2*pad;
+    
+    ctx.fillStyle = (label === 'SKIN' || label === 'EYE') ? displayValue : '#2c3e50'; 
+    ctx.fillRect(colorX, startY, colorW, btnSize);
+    ctx.strokeStyle = '#FFFFFF'; ctx.lineWidth = 2; ctx.strokeRect(colorX, startY, colorW, btnSize);
+    
+    ctx.fillStyle = 'white';
+    ctx.font = '12px Arial';
+    
+    if (label === 'DESIGN') {
+        ctx.font = 'bold 12px Arial';
+        ctx.fillText(displayValue, colorX + colorW/2, startY + btnSize/2 + 4);
+    } else {
+        ctx.fillText(`${index + 1}/${total}`, colorX + colorW/2, startY + btnSize/2 + 4);
+    }
+    
+    // Freccia DX
+    const rightX = colorX + colorW + pad;
+    ctx.fillStyle = '#2c3e50';
+    ctx.fillRect(rightX, startY, btnSize, btnSize);
+    ctx.strokeStyle = '#00ffcc'; ctx.strokeRect(rightX, startY, btnSize, btnSize);
+    ctx.fillStyle = 'white'; ctx.font = 'bold 20px Arial'; ctx.fillText('>', rightX + btnSize/2, startY + btnSize/2 + 3);
+}
+
+
+// --- INIZIALIZZAZIONE E LOOP ---
+window.addEventListener('keydown', handleInputStart);
+window.addEventListener('keyup', handleInputEnd);
+canvas.addEventListener('mousedown', handleMouseClick); 
+window.addEventListener('mouseup', handleInputEnd); 
+
+const player = new Player();
+
+function resetGame(index = 0) {
+    player.reset(); levelData = []; frame = 0; particles = []; cameraX = 0; percentage = 0;
+}
+
+function update() {
+    if (gameState === STATES.RUNNING) {
+        player.update(); cameraX = player.x - 200;
+        percentage = Math.min(100, Math.floor((player.x / levelLength) * 100));
+        percentElement.innerText = percentage + "%";
+        debugElement.innerText = `Mode: ${player.mode} | Gravity: ${player.gravityDir === 1 ? 'Normal' : 'Reverse'} | Held: ${input.held}`; 
+        percentElement.style.opacity = 1; titleElement.style.fontSize = '20px';
+    } 
+    else if (gameState === STATES.MENU) {
+        player.update(); cameraX = 0; 
+    } 
+    else if (gameState === STATES.CUSTOMIZATION) {
+         player.update(); 
+         cameraX = 0;
+         // Fai ruotare il cubo se è sul pavimento
+         if (player.onGround) player.angle += 0.5;
+    }
+    else if (gameState === STATES.DEAD) {
+        percentElement.innerText = 'X'; percentElement.style.opacity = 0.5; debugElement.innerText = 'RIP - Caricamento...';
+    }
+    let shakeX = 0, shakeY = 0;
+    if (cameraShake > 0) {
+        shakeX = (Math.random() - 0.5) * cameraShake; shakeY = (Math.random() - 0.5) * cameraShake;
+        cameraShake *= 0.9; if(cameraShake < 1) cameraShake = 0;
+    }
+    draw(shakeX, shakeY);
+    frame++; input.pressed = false; input.mouseClick.clicked = false; 
+    requestAnimationFrame(update);
+}
+
+function draw(shakeX, shakeY) {
+    ctx.fillStyle = '#2c3e50'; ctx.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+    ctx.strokeStyle = 'rgba(255,255,255,0.05)'; ctx.lineWidth = 1;
+    let gridOffset = -(cameraX * 0.5) % 50;
+    for(let i=gridOffset; i<GAME_WIDTH; i+=50) { ctx.beginPath(); ctx.moveTo(i,0); ctx.lineTo(i,GAME_HEIGHT); ctx.stroke(); }
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, GAME_HEIGHT - TILE_SIZE + shakeY, GAME_WIDTH, TILE_SIZE);
+    ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+    ctx.beginPath();
+    ctx.moveTo(0, GAME_HEIGHT - TILE_SIZE + shakeY); ctx.lineTo(GAME_WIDTH, GAME_HEIGHT - TILE_SIZE + shakeY); ctx.stroke();
+    ctx.save(); ctx.translate(-cameraX + shakeX, shakeY);
+
+    if (gameState === STATES.RUNNING || gameState === STATES.DEAD) {
+        let viewStart = cameraX - 100; let viewEnd = cameraX + GAME_WIDTH + 100;
+        for (let obj of levelData) {
+            if (obj.x + obj.w < viewStart || obj.x > viewEnd) continue;
+            if (obj.type === 'block') {
+                ctx.fillStyle = 'black'; ctx.fillRect(obj.x, obj.y, obj.w, obj.h); ctx.strokeStyle = '#00ffcc'; ctx.lineWidth = 2; ctx.strokeRect(obj.x, obj.y, obj.w, obj.h);
+            } 
+            else if (obj.type === 'spike') {
+                ctx.fillStyle = '#333'; ctx.beginPath(); ctx.moveTo(obj.x, obj.y + obj.h); ctx.lineTo(obj.x + obj.w/2, obj.y); ctx.lineTo(obj.x + obj.w, obj.y + obj.h); ctx.fill(); ctx.strokeStyle = 'white'; ctx.stroke();
+            }
+            else if (obj.isTrigger) {
+                if (obj.type === 'finish') {
+                    ctx.fillStyle = obj.color; ctx.globalAlpha = 0.4; 
+                    ctx.fillRect(obj.x, obj.y, obj.w, obj.h); 
+                    ctx.globalAlpha = 1.0; ctx.strokeStyle = '#FFFFFF'; ctx.lineWidth = 4;
+                    ctx.strokeRect(obj.x, obj.y, obj.w, obj.h);
+                    ctx.fillStyle = 'white'; ctx.beginPath(); ctx.arc(obj.x + obj.w/2, obj.y + obj.h/2, obj.w/4, 0, Math.PI * 2); ctx.fill();
+                    ctx.fillStyle = 'black'; ctx.font = '10px Arial'; ctx.textAlign = 'center'; ctx.fillText('WIN', obj.x + obj.w / 2, obj.y + obj.h / 2 + 3);
+                } else {
+                    ctx.fillStyle = obj.color || 'white'; ctx.globalAlpha = 0.5; ctx.fillRect(obj.x, obj.y, obj.w, obj.h); ctx.globalAlpha = 1.0; ctx.strokeStyle = obj.color; ctx.strokeRect(obj.x, obj.y, obj.w, obj.h); ctx.fillStyle = 'white'; ctx.font = '10px Arial'; ctx.fillText(obj.type.replace('portal_', '').toUpperCase(), obj.x, obj.y - 10);
+                }
+            }
+        }
+    }
+    
+    // Disegna il cubo se non siamo nel menu principale (dove è disegnato separatamente per l'anteprima)
+    if (gameState !== STATES.MENU) {
+        player.draw();
+    }
+
+    ctx.restore();
+    
+    if (gameState === STATES.MENU) {
+        drawMenu();
+    } else if (gameState === STATES.CUSTOMIZATION) {
+        drawCustomizationScreen();
+    }
+}
+
+// Inizializzazione
+resetGame();
+update(); 
+</script>
+</body>
+</html>
